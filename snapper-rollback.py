@@ -124,6 +124,32 @@ def rollback(subvol_main, subvol_main_newname, subvol_rollback_src, dev, dry_run
             else:
                 os.rename(subvol_main_newname, subvol_main)
 
+def mount_and_remove_db_lck(subvol_path, mountpoint_newsubvol, dev, dry_run=False):
+    """
+    Mount the newly created snapshot in RW mode and remove pacman db.lck if present
+    """
+    try:
+        ensure_dir(mountpoint_newsubvol, dry_run=dry_run)
+        
+        # Mount the new subvolume
+        mount_cmd = f"mount -o subvol={subvol_path} {dev} {mountpoint_newsubvol}"
+        if dry_run:
+            LOG.info(f"[DRY-RUN] {mount_cmd}")
+        else:
+            ret = os.system(mount_cmd)
+            if ret != 0:
+                raise OSError(f"Failed to mount {subvol_path} to {mountpoint_newsubvol}")
+        
+        # Check and remove db.lck
+        db_lck_path = os.path.join(mountpoint_newsubvol, "var/lib/pacman/db.lck")
+        if os.path.exists(db_lck_path):
+            if dry_run:
+                LOG.info(f"[DRY-RUN] Found and would remove: {db_lck_path}")
+            else:
+                os.remove(db_lck_path)
+                LOG.info(f"Found and Removed pacman lock file: {db_lck_path}")                    
+    except Exception as e:
+        LOG.error(f"Error during lock file removal: {e}")
 
 def main():
     args = parse_args()
@@ -138,6 +164,12 @@ def main():
         dev = config.get("root", "dev")
     except configparser.NoOptionError as e:
         dev = None
+        
+    try:
+        mountpoint_newsubvol = config.get("root", "mountpoint_newsubvol")
+    except configparser.NoOptionError:
+        mountpoint_newsubvol = None
+        LOG.info("mountpoint_newsubvol not configured, skipping pacman db.lck removal")
 
     confirm_typed_value = "CONFIRM"
     try:
@@ -161,6 +193,14 @@ def main():
             dev,
             dry_run=args.dry_run,
         )
+        if mountpoint_newsubvol:
+            subvol_name = config.get("root", "subvol_main")
+            mount_and_remove_db_lck(
+                subvol_name,
+                mountpoint_newsubvol,
+                dev,
+                dry_run=args.dry_run
+            )
     except PermissionError as e:
         LOG.fatal("Permission denied: {}".format(e))
         exit(1)
