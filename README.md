@@ -19,6 +19,25 @@ Edit `/etc/snapper-rollback.conf` and make sure all the settings have the right
 values. You don't have to do this, but if you don't, you'll have to manually
 mount your btrfs root subvolume to `/btrfsroot` before running the script.
 
+### Post-rollback hook
+
+An optional hook can be run after a successful rollback and before rebooting.
+This is useful to update initramfs and GRUB configuration inside the restored
+root. Set it in `/etc/snapper-rollback.conf`:
+
+```ini
+[root]
+post_rollback_hook = /etc/snapper-rollback-post.sh
+```
+
+The hook is executed with the path to the restored root subvolume (for example
+`/btrfsroot/@`) as its first argument.
+
+The hook is not run in `--dry-run` mode. If it fails, an error is logged but the
+rollback itself is kept. See [`examples/post-rollback-hook.sh`](examples/post-rollback-hook.sh)
+for an example that mounts the restored root and ESP and runs `mkinitcpio -P`
+and `grub-mkconfig` in a chroot.
+
 ## Usage
 ```
 usage: snapper-rollback.py [-h] [--dry-run] [-c CONFIG] SNAPID
