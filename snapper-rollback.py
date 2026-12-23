@@ -15,6 +15,7 @@ import configparser
 import logging
 import os
 import pathlib
+import subprocess
 import sys
 
 
@@ -113,6 +114,7 @@ def rollback(subvol_main, subvol_main_newname, subvol_rollback_src, dev, dry_run
         LOG.fatal(
             f"Missing {subvol_main}: Is {dev} mounted with the option subvolid=5?"
         )
+        return False
     except btrfsutil.BtrfsUtilError as e:
         # Handle errors from btrfs utilities
         LOG.error(f"{e}")
@@ -123,6 +125,44 @@ def rollback(subvol_main, subvol_main_newname, subvol_rollback_src, dev, dry_run
                 LOG.warning("mv {} {}".format(subvol_main_newname, subvol_main))
             else:
                 os.rename(subvol_main_newname, subvol_main)
+        return False
+    return True
+
+
+def run_post_rollback_hook(hook, new_root, dry_run=False):
+    if not hook:
+        return
+
+    if dry_run:
+        LOG.info(
+            "[DRY-RUN MODE] Would run post-rollback hook: {} {}".format(
+                hook, new_root
+            )
+        )
+        return
+
+    if not (os.path.isfile(hook) and os.access(hook, os.X_OK)):
+        LOG.error(
+            "Post-rollback hook '{}' is missing or not executable, skipping".format(
+                hook
+            )
+        )
+        return
+
+    try:
+        result = subprocess.run([hook, str(new_root)])
+    except OSError as e:
+        LOG.error("Failed to run post-rollback hook '{}': {}".format(hook, e))
+        return
+
+    if result.returncode != 0:
+        LOG.error(
+            "Post-rollback hook '{}' failed with exit code {}".format(
+                hook, result.returncode
+            )
+        )
+    else:
+        LOG.info("Post-rollback hook completed successfully")
 
 
 def main():
@@ -130,14 +170,20 @@ def main():
     config = read_config(args.config)
 
     mountpoint = pathlib.Path(config.get("root", "mountpoint"))
-    subvol_main = mountpoint / config.get("root", "subvol_main")
+    subvol_main_name = config.get("root", "subvol_main")
+    subvol_snapshots_name = config.get("root", "subvol_snapshots")
+    subvol_main = mountpoint / subvol_main_name
     subvol_rollback_src = (
-        mountpoint / config.get("root", "subvol_snapshots") / args.snap_id / "snapshot"
+        mountpoint / subvol_snapshots_name / args.snap_id / "snapshot"
     )
     try:
         dev = config.get("root", "dev")
     except configparser.NoOptionError as e:
         dev = None
+    try:
+        post_rollback_hook = config.get("root", "post_rollback_hook")
+    except configparser.NoOptionError as e:
+        post_rollback_hook = None
 
     confirm_typed_value = "CONFIRM"
     try:
@@ -154,13 +200,18 @@ def main():
     subvol_main_newname = pathlib.Path(f"{subvol_main}{date}")
     try:
         mount_subvol_id5(mountpoint, source=dev, dry_run=args.dry_run)
-        rollback(
+        if rollback(
             subvol_main,
             subvol_main_newname,
             subvol_rollback_src,
             dev,
             dry_run=args.dry_run,
-        )
+        ):
+            run_post_rollback_hook(
+                post_rollback_hook,
+                subvol_main,
+                dry_run=args.dry_run,
+            )
     except PermissionError as e:
         LOG.fatal("Permission denied: {}".format(e))
         exit(1)
